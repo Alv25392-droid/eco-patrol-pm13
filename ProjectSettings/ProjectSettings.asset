@@ -1,0 +1,18 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!129 &1
+PlayerSettings:
+  serializedVersion: 28
+  productGUID: b12c26b6b52546f1b6ec6f522b479f16
+  companyName: Eco Patrol
+  productName: Экологический патруль
+  bundleVersion: 1.1.0
+  AndroidBundleVersionCode: 2
+  defaultScreenOrientation: 3
+  defaultScreenWidth: 1280
+  defaultScreenHeight: 720
+  defaultIsNativeResolution: 0
+  activeInputHandler: 0
+  applicationIdentifier:
+    Standalone: org.ecopatrol.game
+    Android: org.ecopatrol.game

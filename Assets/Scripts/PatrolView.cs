@@ -12,7 +12,17 @@ public sealed class PatrolView : MonoBehaviour {
     static readonly Color Mint = new Color32(133, 225, 160, 255);
     static readonly Color Gold = new Color32(248, 179, 106, 255);
     static readonly Color Paper = new Color32(244, 249, 242, 255);
+    [SerializeField] bool simulateInsets;
     Patrol game;
+    ReleaseUi release;
+    Phase previous;
+    bool pausedTime;
+    public void CaptureFrame() {
+        string directory = System.IO.Path.Combine(Application.persistentDataPath, "ReleaseFrames");
+        System.IO.Directory.CreateDirectory(directory);
+        string file = System.DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".png";
+        ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(directory, file));
+    }
     Texture2D white;
     AudioSource audioOut;
     AudioClip good, bad;
@@ -20,7 +30,10 @@ public sealed class PatrolView : MonoBehaviour {
     float nextMove;
 
     void Awake() {
-        game = new Patrol(new Preferences());
+        var storage = new Preferences();
+        game = new Patrol(storage);
+        release = new ReleaseUi(storage);
+        previous = game.State;
         white = Texture2D.whiteTexture;
         audioOut = gameObject.AddComponent<AudioSource>();
         audioOut.playOnAwake = false;
@@ -37,14 +50,30 @@ public sealed class PatrolView : MonoBehaviour {
         clip.SetData(samples, 0);
         return clip;
     }
-    void OnDestroy() { if (good != null) Destroy(good); if (bad != null) Destroy(bad); }
+    void OnDestroy() {
+        if (pausedTime) Time.timeScale = 1;
+        if (good != null) Destroy(good);
+        if (bad != null) Destroy(bad);
+    }
     void OnApplicationFocus(bool hasFocus) { if (game != null) game.Focus(hasFocus); }
     void OnApplicationPause(bool paused) { if (game != null && paused) game.Focus(false); }
     void Update() {
+        if (previous != game.State) {
+            previous = game.State;
+            if (previous == Phase.Paused || previous == Phase.Won || previous == Phase.Lost) release.Enter();
+        }
+        bool shouldPause = game.State == Phase.Paused;
+        if (pausedTime != shouldPause) {
+            pausedTime = shouldPause;
+            Time.timeScale = pausedTime ? 0 : 1;
+        }
+        release.Tick(Time.unscaledDeltaTime);
         game.Tick(Time.unscaledDeltaTime);
+        if (Input.GetKeyDown(KeyCode.F9)) CaptureFrame();
+        if (release.IsModal) return;
         if (Input.GetKeyDown(KeyCode.Escape)) {
             if (game.State == Phase.Playing) game.Pause();
-            else if (game.State == Phase.Paused) game.Resume();
+            else if (game.State == Phase.Paused && release.Ready) game.Resume();
         }
         if (game.State != Phase.Playing || Time.unscaledTime < nextMove) return;
         if (Input.GetKey(KeyCode.UpArrow) || Input.GetKey(KeyCode.W)) Move(0,-1);
@@ -69,19 +98,28 @@ public sealed class PatrolView : MonoBehaviour {
         button = new GUIStyle(GUI.skin.button) { fontSize=20, fontStyle=FontStyle.Bold };
     }
     void Box(Rect r, Color color) {
-        Color old=GUI.color; GUI.color=color; GUI.DrawTexture(r,white); GUI.color=old;
+        Color old=GUI.color; color.a*=old.a; GUI.color=color; GUI.DrawTexture(r,white); GUI.color=old;
     }
     void Label(float x,float y,float w,float h,string value,GUIStyle style) => GUI.Label(new Rect(x,y,w,h),value,style);
     bool Button(float x,float y,float w,float h,string label) => GUI.Button(new Rect(x,y,w,h),label,button);
     void OnGUI() {
         Styles();
-        GUI.matrix = Matrix4x4.TRS(new Vector3((Screen.width-960*Scale)/2,(Screen.height-600*Scale)/2,0),Quaternion.identity,new Vector3(Scale,Scale,1));
-        Box(new Rect(0,0,960,600),Ink);
+        Rect safe = Screen.safeArea;
+        UiBounds fit = ReleaseUi.Fit(new UiBounds(safe.x,Screen.height-safe.yMax,safe.width,safe.height),simulateInsets);
+        float scale=(float)fit.Width/960;
+        GUI.matrix = Matrix4x4.TRS(new Vector3((float)fit.X,(float)fit.Y,0),Quaternion.identity,new Vector3(scale,scale,1));
+        Box(new Rect(0,0,960,540),Ink);
         Label(30,18,900,60,"Экологический патруль",heading);
+        if (release.IsModal) {
+            Modal();
+            return;
+        }
         if (game.State == Phase.Menu) {
             Label(30,100,800,65,"Соберите зелёную упаковку и доберитесь до выхода. Батарейки отнимают жизни.",text);
             if(Button(30,205,340,56,"Выбрать уровень")) game.Select();
             if(Button(30,275,340,56,"Настройки")) game.Settings();
+            if(Button(395,205,340,56,"Как играть")) release.ShowTutorial();
+            if(Button(395,275,340,56,"Об игре")) release.ShowAbout();
             Label(30,390,880,58,"Управление: стрелки, WASD или экранные кнопки.",small);
             return;
         }
@@ -105,7 +143,25 @@ public sealed class PatrolView : MonoBehaviour {
         Field();
         if(game.State != Phase.Playing) Overlay();
     }
-    float Scale => Mathf.Min(Screen.width/960f,Screen.height/600f);
+    void Modal() {
+        Color old=GUI.color;
+        bool enabled=GUI.enabled;
+        GUI.color=new Color(old.r,old.g,old.b,(float)release.Opacity);
+        GUI.enabled=enabled && release.Ready;
+        Box(new Rect(30,112,900,352),Panel);
+        if (release.About) {
+            Label(56,136,850,60,"Об игре",heading);
+            Label(56,212,850,116,"Версия "+ReleaseUi.Version+" • Вариант 01\nПроект практики: Павел Гагарин.\nГрафика игрового поля построена программно. Звуки синтезированы.",text);
+            if(Button(56,360,240,52,"В меню")) release.CloseAbout();
+        } else {
+            int step=release.Step;
+            Label(56,137,860,56,(step+1)+"/3  "+ReleaseUi.Titles[step],heading);
+            Label(56,228,840,92,ReleaseUi.Steps[step],text);
+            if(Button(56,360,240,52,"Пропустить")) release.FinishTutorial();
+            if(Button(642,360,240,52,step==2?"К меню":"Далее")) release.Next();
+        }
+        GUI.color=old; GUI.enabled=enabled;
+    }
     void Field() {
         Label(30,82,800,42,(game.Current+1)+"  "+game.Active.Name+"   Упаковка: "+game.Points+"/"+game.Active.Goal+"   Жизни: "+game.Lives+"   "+(int)game.Elapsed+" с",text);
         for(int y=0;y<game.Active.Height;y++) for(int x=0;x<game.Active.Width;x++) {
@@ -121,6 +177,7 @@ public sealed class PatrolView : MonoBehaviour {
                 Label(cell.x+9,cell.y+6,30,30,"◆",small);
             }
         }
+        Label(690,206,240,45,"+1 упаковка  /  −1 батарейка",small);
         if(game.State==Phase.Playing) {
             if(Button(752,255,56,48,"↑")) Move(0,-1);
             if(Button(690,309,56,48,"←")) Move(-1,0);
@@ -128,9 +185,13 @@ public sealed class PatrolView : MonoBehaviour {
             if(Button(814,309,56,48,"→")) Move(1,0);
             if(Button(695,150,180,48,"Пауза")) game.Pause();
         }
-        Label(30,523,900,50,game.Notice,small);
+        Label(30,510,900,28,game.Notice,small);
     }
     void Overlay() {
+        Color old=GUI.color;
+        bool enabled=GUI.enabled;
+        GUI.color=new Color(old.r,old.g,old.b,(float)release.Opacity);
+        GUI.enabled=enabled && release.Ready;
         Box(new Rect(228,176,504,264),Panel);
         string title=game.State==Phase.Paused?"Пауза":game.State==Phase.Won?"Победа":"Поражение";
         Label(254,193,450,55,title,heading);
@@ -140,5 +201,6 @@ public sealed class PatrolView : MonoBehaviour {
         if(game.State==Phase.Won && game.Current<Patrol.Levels.Length-1 && Button(254,317,210,48,"Дальше")) game.Next();
         if(game.State!=Phase.Playing && Button(487,317,210,48,"Повторить")) game.Restart();
         if(game.State!=Phase.Playing && Button(254,378,210,48,"В меню")) game.Menu();
+        GUI.color=old; GUI.enabled=enabled;
     }
 }
